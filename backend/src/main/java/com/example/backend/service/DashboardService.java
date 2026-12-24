@@ -17,12 +17,9 @@ import com.example.backend.repository.VideoRepository;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -153,44 +150,23 @@ public class DashboardService {
         List<Analytics> analyticsEntries = analyticsRepository
             .findByChannelIdAndDateBetweenOrderByDateAsc(channel.getId(), safeStart, safeEnd);
         
-        Map<LocalDate, Analytics> analyticsByDate = analyticsEntries.stream()
-            .collect(Collectors.toMap(
-                Analytics::getDate,
-                analytics -> analytics,
-                (a, b) -> a
-            ));
+        TrendCalculator.Snapshot baseline = analyticsRepository
+            .findTopByChannelIdAndDateBeforeOrderByDateDesc(channel.getId(), safeStart, PageRequest.of(0, 1))
+            .stream()
+            .findFirst()
+            .map(this::toSnapshot)
+            .orElse(null);
         
-        List<DashboardTrendResponse.TrendPoint> points = new ArrayList<>();
-        LocalDate cursor = safeStart;
-        while (!cursor.isAfter(safeEnd)) {
-            Analytics dayAnalytics = analyticsByDate.get(cursor);
-            points.add(
-                DashboardTrendResponse.TrendPoint.builder()
-                    .date(cursor)
-                    .views(dayAnalytics != null ? safeLong(dayAnalytics.getViewCount()) : 0L)
-                    .likes(dayAnalytics != null ? safeLong(dayAnalytics.getLikeCount()) : 0L)
-                    .comments(dayAnalytics != null ? safeInt(dayAnalytics.getCommentCount()) : 0)
-                    .build()
-            );
-            cursor = cursor.plusDays(1);
-        }
-        
-        long prevViews = 0;
-        long prevLikes = 0;
-        int prevComments = 0;
-        for (DashboardTrendResponse.TrendPoint point : points) {
-            long cumulativeViews = safeLong(point.getViews());
-            long cumulativeLikes = safeLong(point.getLikes());
-            int cumulativeComments = safeInt(point.getComments());
-            
-            point.setViews(Math.max(0L, cumulativeViews - prevViews));
-            point.setLikes(Math.max(0L, cumulativeLikes - prevLikes));
-            point.setComments(Math.max(0, cumulativeComments - prevComments));
-            
-            prevViews = cumulativeViews;
-            prevLikes = cumulativeLikes;
-            prevComments = cumulativeComments;
-        }
+        List<DashboardTrendResponse.TrendPoint> points = TrendCalculator
+            .dailyGrowth(baseline, analyticsEntries.stream().map(this::toSnapshot).toList(), safeStart, safeEnd)
+            .stream()
+            .map(growth -> DashboardTrendResponse.TrendPoint.builder()
+                .date(growth.date())
+                .views(growth.views())
+                .likes(growth.likes())
+                .comments(Math.toIntExact(growth.comments()))
+                .build())
+            .toList();
         
         return DashboardTrendResponse.builder()
             .youtubeChannelId(channel.getChannelId())
@@ -267,6 +243,15 @@ public class DashboardService {
             throw new UnauthorizedException("Bạn không có quyền truy cập kênh này");
         }
         return channel;
+    }
+    
+    private TrendCalculator.Snapshot toSnapshot(Analytics analytics) {
+        return new TrendCalculator.Snapshot(
+            analytics.getDate(),
+            safeLong(analytics.getViewCount()),
+            safeLong(analytics.getLikeCount()),
+            safeLong(analytics.getCommentCount())
+        );
     }
     
     private long safeLong(Number value) {

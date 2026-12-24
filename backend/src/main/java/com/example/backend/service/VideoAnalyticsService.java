@@ -47,16 +47,16 @@ public class VideoAnalyticsService {
         Long previousViews = 0L;
         
         for (com.example.backend.dto.response.DashboardTrendResponse.TrendPoint trendPoint : trends.getPoints()) {
+            // getTrends đã trả về mức tăng mỗi ngày, không lấy hiệu thêm lần nữa
             Long currentViews = trendPoint.getViews() != null ? trendPoint.getViews() : 0L;
-            Long viewGrowth = currentViews - previousViews;
             
             double growthRate = previousViews > 0 
-                ? ((double) viewGrowth / previousViews) * 100.0 
-                : (viewGrowth > 0 ? 100.0 : 0.0);
+                ? ((double) (currentViews - previousViews) / previousViews) * 100.0 
+                : (currentViews > 0 ? 100.0 : 0.0);
             
             points.add(ViewGrowthResponse.GrowthPoint.builder()
                 .date(trendPoint.getDate())
-                .viewGrowth(Math.max(0L, viewGrowth))
+                .viewGrowth(currentViews)
                 .growthRate(Math.round(growthRate * 100.0) / 100.0)
                 .build());
             
