@@ -3,7 +3,6 @@ Sentiment Analysis Service - Phân tích cảm xúc và sentiment của comments
 Hỗ trợ 2 phương pháp: PhoBERT (ưu tiên) và scikit-learn (fallback)
 """
 import os
-import torch
 from typing import List, Dict, Optional
 from unidecode import unidecode
 from app.utils.text_processor import TextProcessor
@@ -19,6 +18,7 @@ text_processor = TextProcessor()
 
 # Import transformers cho PhoBERT (nếu có)
 try:
+    import torch
     from transformers import AutoModelForSequenceClassification, AutoTokenizer
     TRANSFORMERS_AVAILABLE = True
 except ImportError:
@@ -43,7 +43,10 @@ class SentimentService:
     
     def __init__(self):
         # Chọn device (GPU nếu có, không thì CPU)
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        self.device = (
+            torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            if TRANSFORMERS_AVAILABLE else None
+        )
         self.use_phobert = False
         self.sentiment_model = None
         self.emotion_model = None
@@ -152,8 +155,9 @@ class SentimentService:
         """
         try:
             # Tokenize text thành tokens
+            # Chuẩn hóa giống lúc train (apply_project_text_norm trong kaggle_cell2_train_phobert.py)
             inputs = self.tokenizer(
-                text,
+                text_processor.preprocess(text),
                 return_tensors="pt",
                 padding=True,
                 truncation=True,
@@ -278,8 +282,9 @@ class SentimentService:
         """
         try:
             # Tokenize batch
+            # Chuẩn hóa giống lúc train (apply_project_text_norm trong kaggle_cell2_train_phobert.py)
             inputs = self.tokenizer(
-                texts,
+                [text_processor.preprocess(text) for text in texts],
                 return_tensors="pt",
                 padding=True,
                 truncation=True,
