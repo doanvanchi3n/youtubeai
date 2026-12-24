@@ -23,9 +23,25 @@ flowchart TD
 - **Storage.** Videos and comments are upserted by their YouTube ids. Each sync adds a row per video to `video_stats_history` and one row per channel per day to `analytics`.
 - **Sentiment.** A scheduled task sends unanalysed comments to the AI module in batches of 50.
 
-## Training data
+## Dataset and training
 
-`ai_module/app/scripts/preprocess_training_data.py` merges five public Vietnamese datasets into one training set. It cleans text, removes exact and near duplicates, drops training rows that also appear in the validation or test split, and writes row counts for each step to `ai_module/data/processed/preprocessing_report.json`.
+`ai_module/app/scripts/preprocess_training_data.py` merges five public Vietnamese datasets into one training set:
+
+| Task | Sources |
+| --- | --- |
+| Sentiment | VLSP 2016, AIVIVN 2019, Synthetic Vietnamese Students' Feedback |
+| Emotion | UIT-VSMEC, ViGoEmotions |
+
+| Step | Sentiment | Emotion | Total |
+| --- | --- | --- | --- |
+| Merged, after noise filtering | 31,957 | 27,363 | 59,320 |
+| Exact and near duplicates removed | 753 | 4,844 | 5,597 |
+| Training rows leaking into validation or test removed | 252 | 2,243 | 2,495 |
+| Final | 30,952 | 20,276 | 51,228 |
+
+Counts come from [`preprocessing_report.json`](ai_module/data/processed/preprocessing_report.json). The training split is then oversampled to balance the classes. The CSV files themselves are not in Git.
+
+The cleaned data was uploaded to Kaggle, where two `vinai/phobert-base` models were fine-tuned on a T4 GPU with early stopping on validation macro F1. The three notebook cells are in the repository: [check the data](ai_module/kaggle_cell1_check_dataset.py), [train](ai_module/kaggle_cell2_train_phobert.py), [plot the results](ai_module/kaggle_cell3_plot_training_status.py).
 
 Test-set results recorded in the [training report](ai_module/BAO_CAO_CONG_VIEC_PHOBERT_27_05_2026.md) (Vietnamese):
 
