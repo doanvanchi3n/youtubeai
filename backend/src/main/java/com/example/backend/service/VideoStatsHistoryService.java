@@ -49,13 +49,5 @@ public class VideoStatsHistoryService {
         LocalDateTime cutoff = LocalDateTime.now().minusDays(retentionDays);
         historyRepository.deleteBySnapshotTimeBefore(cutoff);
     }
-    
-    @Transactional
-    public void deleteByChannelId(Long channelId) {
-        if (channelId == null) {
-            return;
-        }
-        historyRepository.deleteByChannelId(channelId);
-    }
 }
 
