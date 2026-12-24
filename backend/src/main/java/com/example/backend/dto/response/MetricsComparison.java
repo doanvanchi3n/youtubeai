@@ -10,11 +10,11 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 @AllArgsConstructor
 public class MetricsComparison {
-    private Long previousValue;
-    private Long currentValue;
-    private Long change;  // có thể âm
-    private Double changePercentage;
-    private String trend;  // "up", "down", "stable"
-    private Long daysSinceLastSync;
+    private Long previousValue;      // Giá trị lần trước
+    private Long currentValue;       // Giá trị hiện tại
+    private Long change;             // Thay đổi tuyệt đối (có thể âm)
+    private Double changePercentage; // Thay đổi phần trăm
+    private String trend;            // "up", "down", "stable"
+    private Long daysSinceLastSync;  // Số ngày từ lần sync trước
 }
 

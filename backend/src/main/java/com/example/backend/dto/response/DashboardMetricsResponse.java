@@ -25,11 +25,11 @@ public class DashboardMetricsResponse {
     private Long totalComments;
     private Long totalVideos;
     
-    // So sánh với snapshot trước đó
+    // Thông tin so sánh với snapshot trước đó
     private MetricsComparison viewsComparison;
     private MetricsComparison likesComparison;
     private MetricsComparison commentsComparison;
     private MetricsComparison videosComparison;
-    private LocalDateTime previousSyncDate;
+    private LocalDateTime previousSyncDate; // Ngày sync lần trước
 }
 

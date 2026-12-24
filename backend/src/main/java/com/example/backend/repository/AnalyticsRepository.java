@@ -1,16 +1,17 @@
 package com.example.backend.repository;
 
-import com.example.backend.model.Analytics;
-import com.example.backend.repository.projection.DailyCountProjection;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Optional;
+
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
-import java.time.LocalDate;
-import java.util.List;
-import java.util.Optional;
+import com.example.backend.model.Analytics;
+import com.example.backend.repository.projection.DailyCountProjection;
 
 @Repository
 public interface AnalyticsRepository extends JpaRepository<Analytics, Long> {
@@ -19,7 +20,7 @@ public interface AnalyticsRepository extends JpaRepository<Analytics, Long> {
     List<Analytics> findByChannelIdAndDateBetweenOrderByDateAsc(Long channelId, LocalDate startDate, LocalDate endDate);
     
     @Query("SELECT a FROM Analytics a WHERE a.channel.id = :channelId AND a.date < :date ORDER BY a.date DESC")
-    List<Analytics> findByChannelIdAndDateBeforeOrderByDateDesc(
+    List<Analytics> findTopByChannelIdAndDateBeforeOrderByDateDesc(
         @Param("channelId") Long channelId, 
         @Param("date") LocalDate date,
         Pageable pageable

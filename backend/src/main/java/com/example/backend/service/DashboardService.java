@@ -16,14 +16,10 @@ import com.example.backend.repository.CommentRepository;
 import com.example.backend.repository.VideoRepository;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -60,9 +56,13 @@ public class DashboardService {
             totalComments = commentRepository.countByChannelId(channelDbId);
         }
         
-        // Lấy snapshot gần nhất (trước ngày hiện tại) để so sánh
+        // Lấy snapshot gần nhất trước ngày hiện tại để so sánh
         List<Analytics> previousSnapshots = analyticsRepository
-            .findByChannelIdAndDateBeforeOrderByDateDesc(channelDbId, LocalDate.now(), PageRequest.of(0, 1));
+            .findTopByChannelIdAndDateBeforeOrderByDateDesc(
+                channelDbId, 
+                LocalDate.now(),
+                PageRequest.of(0, 1)
+            );
         Optional<Analytics> previousSnapshot = previousSnapshots.isEmpty() 
             ? Optional.empty() 
             : Optional.of(previousSnapshots.get(0));
@@ -81,22 +81,24 @@ public class DashboardService {
         );
         
         MetricsComparison commentsComparison = calculateComparison(
-            totalComments,
-            previousSnapshot.map(a -> a.getCommentCount() != null ? a.getCommentCount().longValue() : null).orElse(null),
+            (long) totalComments,
+            previousSnapshot.map(a -> safeLong(a.getCommentCount())).orElse(null),
             previousSnapshot.map(Analytics::getDate).orElse(null)
         );
         
         MetricsComparison videosComparison = calculateComparison(
             totalVideos,
-            previousSnapshot.map(a -> a.getVideoCount() != null ? a.getVideoCount().longValue() : null).orElse(null),
+            previousSnapshot.map(a -> safeLong(a.getVideoCount())).orElse(null),
             previousSnapshot.map(Analytics::getDate).orElse(null)
         );
         
-        // Lấy thời gian sync trước đó
-        LocalDateTime previousSyncDateTime = previousSnapshot.map(a -> 
-            a.getCreatedAt() != null ? a.getCreatedAt() : 
-            LocalDateTime.of(a.getDate(), LocalTime.MIDNIGHT)
-        ).orElse(null);
+        // Lấy ngày sync trước đó
+        LocalDateTime previousSyncDate = previousSnapshot.map(a -> {
+            if (a.getCreatedAt() != null) {
+                return a.getCreatedAt();
+            }
+            return LocalDateTime.of(a.getDate(), java.time.LocalTime.MIDNIGHT);
+        }).orElse(null);
         
         return DashboardMetricsResponse.builder()
             .channelInternalId(channelDbId)
@@ -114,44 +116,7 @@ public class DashboardService {
             .likesComparison(likesComparison)
             .commentsComparison(commentsComparison)
             .videosComparison(videosComparison)
-            .previousSyncDate(previousSyncDateTime)
-            .build();
-    }
-    
-    /**
-     * Tính toán so sánh giữa giá trị hiện tại và giá trị trước đó
-     */
-    private MetricsComparison calculateComparison(
-        Long currentValue, 
-        Long previousValue, 
-        LocalDate previousDate
-    ) {
-        if (previousValue == null || previousDate == null) {
-            return MetricsComparison.builder()
-                .currentValue(currentValue)
-                .previousValue(null)
-                .change(null)
-                .changePercentage(null)
-                .trend("stable")
-                .daysSinceLastSync(null)
-                .build();
-        }
-        
-        long change = currentValue - previousValue;
-        double changePercentage = previousValue > 0 
-            ? ((double) change / previousValue) * 100.0 
-            : (change > 0 ? 100.0 : 0.0);
-        
-        String trend = change > 0 ? "up" : (change < 0 ? "down" : "stable");
-        long daysSince = ChronoUnit.DAYS.between(previousDate, LocalDate.now());
-        
-        return MetricsComparison.builder()
-            .currentValue(currentValue)
-            .previousValue(previousValue)
-            .change(change)
-            .changePercentage(Math.round(changePercentage * 100.0) / 100.0)
-            .trend(trend)
-            .daysSinceLastSync(daysSince)
+            .previousSyncDate(previousSyncDate)
             .build();
     }
     
@@ -185,44 +150,23 @@ public class DashboardService {
         List<Analytics> analyticsEntries = analyticsRepository
             .findByChannelIdAndDateBetweenOrderByDateAsc(channel.getId(), safeStart, safeEnd);
         
-        Map<LocalDate, Analytics> analyticsByDate = analyticsEntries.stream()
-            .collect(Collectors.toMap(
-                Analytics::getDate,
-                analytics -> analytics,
-                (a, b) -> a
-            ));
+        TrendCalculator.Snapshot baseline = analyticsRepository
+            .findTopByChannelIdAndDateBeforeOrderByDateDesc(channel.getId(), safeStart, PageRequest.of(0, 1))
+            .stream()
+            .findFirst()
+            .map(this::toSnapshot)
+            .orElse(null);
         
-        List<DashboardTrendResponse.TrendPoint> points = new ArrayList<>();
-        LocalDate cursor = safeStart;
-        while (!cursor.isAfter(safeEnd)) {
-            Analytics dayAnalytics = analyticsByDate.get(cursor);
-            points.add(
-                DashboardTrendResponse.TrendPoint.builder()
-                    .date(cursor)
-                    .views(dayAnalytics != null ? safeLong(dayAnalytics.getViewCount()) : 0L)
-                    .likes(dayAnalytics != null ? safeLong(dayAnalytics.getLikeCount()) : 0L)
-                    .comments(dayAnalytics != null ? safeInt(dayAnalytics.getCommentCount()) : 0)
-                    .build()
-            );
-            cursor = cursor.plusDays(1);
-        }
-        
-        long prevViews = 0;
-        long prevLikes = 0;
-        int prevComments = 0;
-        for (DashboardTrendResponse.TrendPoint point : points) {
-            long cumulativeViews = safeLong(point.getViews());
-            long cumulativeLikes = safeLong(point.getLikes());
-            int cumulativeComments = safeInt(point.getComments());
-            
-            point.setViews(Math.max(0L, cumulativeViews - prevViews));
-            point.setLikes(Math.max(0L, cumulativeLikes - prevLikes));
-            point.setComments(Math.max(0, cumulativeComments - prevComments));
-            
-            prevViews = cumulativeViews;
-            prevLikes = cumulativeLikes;
-            prevComments = cumulativeComments;
-        }
+        List<DashboardTrendResponse.TrendPoint> points = TrendCalculator
+            .dailyGrowth(baseline, analyticsEntries.stream().map(this::toSnapshot).toList(), safeStart, safeEnd)
+            .stream()
+            .map(growth -> DashboardTrendResponse.TrendPoint.builder()
+                .date(growth.date())
+                .views(growth.views())
+                .likes(growth.likes())
+                .comments(Math.toIntExact(growth.comments()))
+                .build())
+            .toList();
         
         return DashboardTrendResponse.builder()
             .youtubeChannelId(channel.getChannelId())
@@ -301,6 +245,15 @@ public class DashboardService {
         return channel;
     }
     
+    private TrendCalculator.Snapshot toSnapshot(Analytics analytics) {
+        return new TrendCalculator.Snapshot(
+            analytics.getDate(),
+            safeLong(analytics.getViewCount()),
+            safeLong(analytics.getLikeCount()),
+            safeLong(analytics.getCommentCount())
+        );
+    }
+    
     private long safeLong(Number value) {
         return value != null ? value.longValue() : 0L;
     }
@@ -311,5 +264,54 @@ public class DashboardService {
     
     private double roundRatio(double value) {
         return Math.round(value * 1000.0d) / 1000.0d;
+    }
+    
+    /**
+     * Tính toán so sánh giữa giá trị hiện tại và giá trị trước đó
+     */
+    private MetricsComparison calculateComparison(
+        Long currentValue,
+        Long previousValue,
+        LocalDate previousDate
+    ) {
+        if (previousValue == null || previousDate == null) {
+            return MetricsComparison.builder()
+                .currentValue(currentValue)
+                .previousValue(null)
+                .change(null)
+                .changePercentage(null)
+                .trend("stable")
+                .daysSinceLastSync(null)
+                .build();
+        }
+        
+        long change = currentValue - previousValue;
+        double changePercentage = 0.0;
+        if (previousValue > 0) {
+            changePercentage = ((double) change / previousValue) * 100.0;
+        } else if (currentValue > 0) {
+            // Nếu trước đó = 0 nhưng hiện tại > 0, coi như tăng 100%
+            changePercentage = 100.0;
+        }
+        
+        String trend;
+        if (change > 0) {
+            trend = "up";
+        } else if (change < 0) {
+            trend = "down";
+        } else {
+            trend = "stable";
+        }
+        
+        long daysSince = ChronoUnit.DAYS.between(previousDate, LocalDate.now());
+        
+        return MetricsComparison.builder()
+            .currentValue(currentValue)
+            .previousValue(previousValue)
+            .change(change)
+            .changePercentage(Math.round(changePercentage * 100.0) / 100.0)
+            .trend(trend)
+            .daysSinceLastSync(daysSince)
+            .build();
     }
 }

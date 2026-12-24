@@ -242,6 +242,7 @@ SELECT `id`, TRUE, 'vi' FROM `users` WHERE `email` = 'admin@example.com';
 -- =====================================================
 
 -- View: Channel Summary
+-- Tổng hợp videos và comments riêng rồi mới nối, tránh nhân lượt xem theo số bình luận.
 CREATE OR REPLACE VIEW `v_channel_summary` AS
 SELECT 
     c.id,
@@ -250,17 +251,28 @@ SELECT
     c.subscriber_count,
     c.video_count,
     c.view_count,
-    COUNT(DISTINCT v.id) as actual_video_count,
-    SUM(v.view_count) as total_video_views,
-    SUM(v.like_count) as total_likes,
-    SUM(v.comment_count) as total_comments,
-    COUNT(DISTINCT cm.id) as total_comment_count,
+    COALESCE(vs.actual_video_count, 0) as actual_video_count,
+    vs.total_video_views,
+    vs.total_likes,
+    vs.total_comments,
+    COALESCE(cs.total_comment_count, 0) as total_comment_count,
     c.last_synced_at
 FROM channels c
-LEFT JOIN videos v ON v.channel_id = c.id
-LEFT JOIN comments cm ON cm.video_id = v.id
-GROUP BY c.id, c.channel_id, c.channel_name, c.subscriber_count, 
-         c.video_count, c.view_count, c.last_synced_at;
+LEFT JOIN (
+    SELECT channel_id,
+           COUNT(*) as actual_video_count,
+           SUM(view_count) as total_video_views,
+           SUM(like_count) as total_likes,
+           SUM(comment_count) as total_comments
+    FROM videos
+    GROUP BY channel_id
+) vs ON vs.channel_id = c.id
+LEFT JOIN (
+    SELECT v.channel_id, COUNT(*) as total_comment_count
+    FROM comments cm
+    JOIN videos v ON v.id = cm.video_id
+    GROUP BY v.channel_id
+) cs ON cs.channel_id = c.id;
 
 -- View: Video Engagement
 CREATE OR REPLACE VIEW `v_video_engagement` AS

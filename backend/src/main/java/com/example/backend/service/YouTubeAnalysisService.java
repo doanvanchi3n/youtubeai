@@ -21,7 +21,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -52,14 +54,37 @@ public class YouTubeAnalysisService {
     @Value("${youtube.sync.fetch-comments.analyze:true}")
     private boolean fetchCommentsOnAnalyze;
     
+    /**
+     * Phân tích và đồng bộ kênh YouTube
+     * 
+     * LUỒNG XỬ LÝ:
+     * 1. Validate URL không rỗng
+     * 2. Parse URL → Xác định loại URL (channel ID, handle, username)
+     * 3. Gọi YouTube API → Lấy channel info (tùy theo loại URL)
+     * 4. Upsert channel vào database (tạo mới hoặc update nếu đã có)
+     * 5. Fetch videos từ kênh
+     * 6. Sync data: Lưu videos, comments (nếu cần), analytics
+     * 
+     * THAM SỐ:
+     * - userId: ID của user (để gán channel cho user)
+     * - url: YouTube channel URL (ví dụ: https://www.youtube.com/@channel hoặc https://www.youtube.com/channel/UC...)
+     * 
+     * TRẢ VỀ: AnalyzeUrlResponse (channelId, channelName, status: "success")
+     * 
+     * LƯU Ý: Method này được gọi bởi background task sau khi job được tạo
+     */
     @Transactional
     public AnalyzeUrlResponse analyzeUrl(Long userId, String url) {
+        // 1. Validate URL
         if (!StringUtils.hasText(url)) {
             throw new BadRequestException("URL không được để trống");
         }
+        
+        // 2. Lấy user từ database
         User user = userRepository.findById(userId)
             .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy người dùng"));
         
+        // 3. Parse URL → Xác định loại URL (CHANNEL, CHANNEL_HANDLE, CHANNEL_USERNAME, VIDEO)
         YouTubeUrlParser.ParsedUrl parsedUrl;
         try {
             parsedUrl = YouTubeUrlParser.parse(url);
@@ -67,6 +92,7 @@ public class YouTubeAnalysisService {
             throw new BadRequestException("URL YouTube không hợp lệ");
         }
         
+        // 4. Gọi YouTube API → Lấy channel info (tùy theo loại URL)
         YouTubeChannelInfo channelInfo;
         switch (parsedUrl.getType()) {
             case CHANNEL -> channelInfo = youTubeApiService.getChannelById(parsedUrl.getId());
@@ -76,9 +102,13 @@ public class YouTubeAnalysisService {
             default -> throw new BadRequestException("Không hỗ trợ loại URL này");
         }
         
+        // 5. Upsert channel vào database (tạo mới hoặc update nếu đã có)
         Channel channel = upsertChannel(user, channelInfo);
         
+        // 6. Fetch videos từ kênh
         List<YouTubeVideoInfo> videos = fetchChannelVideos(channelInfo);
+        
+        // 7. Sync data: Lưu videos, comments (nếu fetchCommentsOnAnalyze = true), analytics
         syncChannelData(channel, channelInfo, videos, fetchCommentsOnAnalyze);
         
         log.info("Đã đồng bộ {} video cho channel {}", videos.size(), channelInfo.getChannelId());
@@ -92,10 +122,33 @@ public class YouTubeAnalysisService {
             .build();
     }
     
+    /**
+     * Upsert channel vào database (tạo mới hoặc update nếu đã có)
+     * 
+     * MỤC ĐÍCH: Đảm bảo channel được lưu với user đúng, update metadata nếu channel đã tồn tại
+     * 
+     * LUỒNG:
+     * 1. Tìm channel trong database theo channelId
+     * 2. Nếu không có → Tạo mới Channel entity
+     * 3. Nếu có → Update metadata (title, description, subscriberCount, viewCount, ...)
+     * 4. Gán user cho channel
+     * 5. Lưu vào database
+     * 
+     * THAM SỐ:
+     * - user: User entity (chủ sở hữu channel)
+     * - info: YouTubeChannelInfo (metadata từ YouTube API)
+     * 
+     * TRẢ VỀ: Channel entity đã được lưu
+     */
     private Channel upsertChannel(User user, YouTubeChannelInfo info) {
+        // Tìm channel trong database theo channelId (nếu đã có)
         Channel channel = channelRepository.findByChannelId(info.getChannelId())
-            .orElseGet(Channel::new);
+            .orElseGet(Channel::new); // Tạo mới nếu chưa có
+        
+        // Gán user cho channel
         channel.setUser(user);
+        
+        // Update metadata từ YouTube API
         channel.setChannelId(info.getChannelId());
         channel.setChannelName(info.getTitle());
         channel.setDescription(info.getDescription());
@@ -126,29 +179,34 @@ public class YouTubeAnalysisService {
     
     private void syncChannelData(Channel channel, YouTubeChannelInfo channelInfo,
                                  List<YouTubeVideoInfo> videos, boolean includeComments) {
-        List<Video> persistedVideos = storeVideos(channel, videos);
+        List<Video> persistedVideos = upsertVideos(channel, videos);
         boolean shouldFetchComments = includeComments && maxCommentsPerVideo != 0;
         if (shouldFetchComments) {
             persistedVideos.forEach(video -> {
                 List<YouTubeCommentInfo> comments = youTubeApiService.getComments(
                     video.getVideoId(), maxCommentsPerVideo);
-                storeComments(video, comments);
+                upsertComments(video, comments);
             });
         }
         updateAnalytics(channel, videos, channelInfo);
         videoStatsHistoryService.recordSnapshots(persistedVideos);
     }
     
-    private List<Video> storeVideos(Channel channel, List<YouTubeVideoInfo> videos) {
-        // Xóa toàn bộ video (và comment liên quan) trước khi lưu dữ liệu mới
-        videoStatsHistoryService.deleteByChannelId(channel.getId());
-        videoRepository.deleteByChannelId(channel.getId());
+    /**
+     * Upsert video theo videoId của YouTube.
+     *
+     * Video đã có được cập nhật tại chỗ để giữ nguyên khóa chính, nhờ đó bình luận, kết quả sentiment
+     * và lịch sử thống kê gắn với video không bị mất sau mỗi lần đồng bộ.
+     * Video không còn trong phản hồi của YouTube vẫn được giữ lại cùng số liệu cuối cùng đã biết.
+     */
+    private List<Video> upsertVideos(Channel channel, List<YouTubeVideoInfo> videos) {
+        Map<String, Video> videosById = new LinkedHashMap<>();
+        videoRepository.findByChannelId(channel.getId())
+            .forEach(video -> videosById.put(video.getVideoId(), video));
         
-        videoRepository.deleteByChannelId(channel.getId());
-        
-        List<Video> batch = new java.util.ArrayList<>();
+        Map<String, Video> toSave = new LinkedHashMap<>();
         videos.forEach(videoInfo -> {
-            Video video = new Video();
+            Video video = videosById.computeIfAbsent(videoInfo.getVideoId(), id -> new Video());
             video.setChannel(channel);
             video.setVideoId(videoInfo.getVideoId());
             video.setTitle(videoInfo.getTitle());
@@ -159,19 +217,35 @@ public class YouTubeAnalysisService {
             video.setLikeCount(videoInfo.getLikeCount());
             video.setCommentCount(videoInfo.getCommentCount());
             video.setPublishedAt(videoInfo.getPublishedAt());
-            batch.add(video);
+            toSave.put(videoInfo.getVideoId(), video);
         });
-        return videoRepository.saveAll(batch);
+        return videoRepository.saveAll(toSave.values());
     }
     
-    private void storeComments(Video video, List<YouTubeCommentInfo> comments) {
+    /**
+     * Upsert bình luận theo commentId của YouTube.
+     * Kết quả sentiment được giữ lại, trừ khi nội dung bình luận đã bị sửa.
+     */
+    private void upsertComments(Video video, List<YouTubeCommentInfo> comments) {
         if (comments == null || comments.isEmpty()) {
             return;
         }
         
-        List<Comment> batch = new java.util.ArrayList<>(comments.size());
+        Map<String, Comment> commentsById = new LinkedHashMap<>();
+        commentRepository.findByVideoId(video.getId())
+            .forEach(comment -> commentsById.put(comment.getCommentId(), comment));
+        
+        Map<String, Comment> toSave = new LinkedHashMap<>();
         comments.forEach(commentInfo -> {
-            Comment comment = new Comment();
+            Comment comment = commentsById.computeIfAbsent(commentInfo.getCommentId(), id -> new Comment());
+            if (comment.getId() != null
+                && !Objects.equals(comment.getContent(), commentInfo.getTextDisplay())) {
+                comment.setSentiment(null);
+                comment.setEmotion(null);
+                comment.setSentimentScore(null);
+                comment.setAnalyzedAt(null);
+                comment.setIsAnalyzed(false);
+            }
             comment.setVideo(video);
             comment.setCommentId(commentInfo.getCommentId());
             comment.setParentCommentId(commentInfo.getParentCommentId());
@@ -180,9 +254,9 @@ public class YouTubeAnalysisService {
             comment.setContent(commentInfo.getTextDisplay());
             comment.setLikeCount(commentInfo.getLikeCount());
             comment.setPublishedAt(commentInfo.getPublishedAt());
-            batch.add(comment);
+            toSave.put(commentInfo.getCommentId(), comment);
         });
-        commentRepository.saveAll(batch);
+        commentRepository.saveAll(toSave.values());
     }
     
     private void updateAnalytics(Channel channel, List<YouTubeVideoInfo> videos, YouTubeChannelInfo info) {
@@ -197,7 +271,13 @@ public class YouTubeAnalysisService {
             .filter(Objects::nonNull)
             .mapToLong(Long::longValue)
             .sum();
-        long totalComments = commentRepository.countByChannelId(channel.getId());
+        // Tổng bình luận theo YouTube, cùng nguồn với số trên dashboard.
+        // Không đếm bảng comments vì bảng này chỉ chứa tối đa maxCommentsPerVideo bình luận mỗi video.
+        long totalComments = videos.stream()
+            .map(YouTubeVideoInfo::getCommentCount)
+            .filter(Objects::nonNull)
+            .mapToLong(Integer::longValue)
+            .sum();
         
         Analytics analytics = analyticsRepository
             .findByChannelIdAndDate(channel.getId(), LocalDate.now())

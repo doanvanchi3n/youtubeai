@@ -54,11 +54,10 @@ export default function VideoAnalytics() {
       if (trends?.points) {
         const viewGrowthPoints = trends.points.map((point, index) => {
           const prevPoint = index > 0 ? trends.points[index - 1] : null
-          const viewGrowth = prevPoint 
-            ? Math.max(0, (point.views || 0) - (prevPoint.views || 0))
-            : (point.views || 0)
+          // API trends đã trả về mức tăng mỗi ngày, không lấy hiệu thêm lần nữa
+          const viewGrowth = point.views || 0
           const growthRate = prevPoint && prevPoint.views > 0
-            ? ((viewGrowth / prevPoint.views) * 100)
+            ? (((viewGrowth - prevPoint.views) / prevPoint.views) * 100)
             : (viewGrowth > 0 ? 100 : 0)
           
           return {
